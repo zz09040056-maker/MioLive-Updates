@@ -1,0 +1,78 @@
+name: MioLive cloud publisher
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [cloud-pending.json]
+permissions:
+  contents: write
+concurrency:
+  group: mio-cloud-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'zz09040056-maker/MioLive-Updates' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    environment: mio-cloud-2211
+    steps:
+      - name: Validate and sign the update manifest without executing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.MIO_ED25519 }}
+        run: |
+          node <<'MIO_NODE'
+          const c=require('node:crypto'),assert=require('node:assert/strict')
+          const repo='zz09040056-maker/MioLive-Updates'
+          const candidate='cloud-pending.json',out='cloud-release.json'
+          const version=v=>{assert(typeof v==='string'&&/^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/.test(v));return v.split('.').reduce((a,b)=>a*10000+Number(b),0)}
+          function prepare(raw,prior,key){
+           const p=JSON.parse(raw),payload=JSON.stringify(p)
+           assert.equal(raw,payload)
+           assert(p.format==='MioLive/1'&&version(p.to)>version(p.from)&&typeof p.notes==='string'&&p.notes.length<=800)
+           assert.deepEqual(Object.keys(p).sort(),['edits','format','from','notes','to'])
+           assert(Buffer.byteLength(payload)<=240000&&Array.isArray(p.edits)&&p.edits.length>0&&p.edits.length<=100)
+           const seen=new Set()
+           for(const e of p.edits){
+            assert(Array.isArray(e)&&e.length===2&&e.every(s=>typeof s==='string')&&e[0]&&e[0]!==e[1]&&!seen.has(e[0]))
+            assert(!e.some(s=>/MIO-BUILD:|Content-Security-Policy/i.test(s)))
+            seen.add(e[0])
+           }
+           const pub=c.createPublicKey(key)
+           assert(pub.asymmetricKeyType==='ed25519')
+           if(prior){
+            const last=JSON.parse(prior)
+            assert(c.verify(null,Buffer.from(last.payload),pub,Buffer.from(last.signature,'base64')))
+            if(last.payload===payload)return null
+            assert.equal(JSON.parse(last.payload).to,p.from)
+           }else{
+            assert.equal(p.from,'2.21.0')
+            assert.equal(c.createHash('sha256').update(raw).digest('hex'),'e62f3f38f55cfd07c64a43ec6beb1fb54635d6b7920533b3bca18a2c5a46e926')
+           }
+           const sig=c.sign(null,Buffer.from(payload),key)
+           assert(c.verify(null,Buffer.from(payload),pub,sig))
+           const body=JSON.stringify({payload,signature:sig.toString('base64')})
+           assert(Buffer.byteLength(body)<=500000)
+           return body
+          }
+          async function main(){
+           const {GITHUB_SHA:sha,GH_TOKEN:token,SIGNING_KEY:key}=process.env
+           if(!key)throw Error('Cloud signer not configured')
+           const api=async(path,body)=>{
+            const r=await fetch('https://api.github.com/repos/'+repo+'/contents/'+path,{headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},method:body?'PUT':'GET',body:body&&JSON.stringify(body),signal:AbortSignal.timeout(30000)})
+            if(!body&&r.status===404&&path.startsWith(out+'?'))return null
+            if(!r.ok)throw Error('GitHub HTTP '+r.status)
+            return r.json()
+           }
+           const raw=x=>{assert(x.type==='file'&&x.encoding==='base64'&&x.size<=500000);return Buffer.from(x.content,'base64').toString('utf8')}
+           const src=await api(candidate+'?ref='+sha),prev=await api(out+'?ref=main')
+           const body=prepare(raw(src),prev&&raw(prev),key)
+           if(!body)return console.log('Already published')
+           assert.equal((await api(candidate+'?ref=main')).sha,src.sha)
+           const result=await api(out,{branch:'main',sha:prev?.sha,message:'MioLive cloud B'+JSON.parse(raw(src)).to,content:Buffer.from(body).toString('base64')})
+           assert.equal(raw(await api(out+'?ref='+result.commit.sha)),body)
+           console.log('Signed and verified')
+          }
+          main().catch(e=>{console.error('Publication stopped',e.message.startsWith('GitHub HTTP')?e.message:'Check setup, patch, signature and version chain');process.exitCode=1})
+          module.exports={prepare}
+          MIO_NODE
