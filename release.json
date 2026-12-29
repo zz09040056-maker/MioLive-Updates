@@ -1,0 +1,1 @@
+{"payload":"{\"format\":\"MioLive/1\",\"from\":\"2.17.0\",\"to\":\"2.17.1\",\"notes\":\"更新中心會顯示目前模式及已綁定的發布來源。\",\"edits\":[[\"el('status217').textContent='本機：'\",\"el('status217').textContent='目前模式：'+({off:'手動',A:'本機資料夾',B:'線上確認',C:'線上全自動'}[mode217]||'手動')+'\\\\n本機：'\"]]}","signature":"h9Sw3klZW8JfnzsbYOEg6JW992w5GZg0L0+Cvb2rqQwrVzIIrakEqo8uhz1YMUE7+XQ32I7NVmic/cktDjd3Dg=="}
